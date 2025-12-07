@@ -1,410 +1,396 @@
-﻿using System;
-using System.Diagnostics;
-using System.Net;
-using System.Threading;
+using System;
+using System.Collections.Generic;
+using System.IO;
+using System.Linq;
 using static balatro_mobile_maker.Constants;
-using static balatro_mobile_maker.Tools;
 using static balatro_mobile_maker.Program;
+using static balatro_mobile_maker.Tools;
 
 namespace balatro_mobile_maker;
 
 /// <summary>
-/// Command line UI for Balatro APK Maker.
+/// Command line UI for save transfers between Steam and Android.
 /// </summary>
-// NOTE: Much should be refactored out of UI logic land, and, into a Controller which we can query state from.
 internal class View
 {
+    private const string AndroidPackageName = "com.unofficial.balatro";
+    private const string TempDevicePath = "/data/local/tmp/balatro";
+    private const string EndpointCacheFile = "adb-endpoint.txt";
 
-    private bool _androidBuild;
-    private bool _iosBuild;
+    private static bool _cleanupDownloads;
+    private bool _useWirelessAdb;
+    private string _wirelessEndpoint = string.Empty;
+    private string? _adbTarget;
+    private string? _lastIp;
+    private string? _lastPort;
 
-    private static bool _cleaup;
-
-    static bool gameProvided;
-
-    /// <summary>
-    /// Start CLI operation.
-    /// </summary>
     public void Begin()
     {
-        Log("====Balatro APK Maker====\n");
+        Log("==== Balatro Save Transfer ====\n");
 
-        //Initial prompts
-        _cleaup = AskQuestion("Would you like to automatically clean up once complete?");
-        _verboseMode = AskQuestion("Would you like to enable extra logging information?");
-
-        //If balatro.apk or balatro.ipa already exists, ask before beginning build process again
-        if (!(fileExists("balatro.apk") || fileExists("balatro.ipa")) || AskQuestion("A previous build was found... Would you like to build again?"))
+        if (!Platform.IsWindows)
         {
-            _androidBuild = AskQuestion("Would you like to build for Android?");
-            _iosBuild = AskQuestion("Would you like to build for iOS (experimental)?");
-
-
-            if (_androidBuild || _iosBuild)
-            {
-                #region Download tools
-                if (_androidBuild)
-                {
-                    #region Android tools
-                    //Downloading tools. Handled in threads to allow simultaneous downloads
-                    Thread[] downloadThreads =
-                    [
-                        new Thread(() => { TryDownloadFile("OpenJDK", Platform.getOpenJDKDownloadLink(), "openjdk"); }),
-
-                        new Thread(() => { TryDownloadFile("APKTool", ApktoolLink, "apktool.jar"); }),
-                        new Thread(() => { TryDownloadFile("uber-apk-signer", UberapktoolLink, "uber-apk-signer.jar"); }),
-                        new Thread(() => { TryDownloadFile("Balatro-APK-Patch", BalatroApkPatchLink, "Balatro-APK-Patch.zip"); }),
-                        new Thread(() => { TryDownloadFile("Love2D APK", Love2dApkLink, "love-11.5-android-embed.apk"); })
-                    ];
-
-                    //Start all the downloads
-                    foreach (var t in downloadThreads) t.Start();
-
-                    //Wait for all the downloads to complete
-                    foreach (var t in downloadThreads) t.Join();
-
-                    #endregion
-                }
-
-                if (_iosBuild)
-                {
-                    #region iOS Tools
-                    //Downloading tools. Handled in threads to allow simultaneous downloads
-                    Thread[] downloadThreads =
-                    [
-                        new Thread(() => { TryDownloadFile("iOS Base", IosBaseLink, "balatro-base.ipa"); })
-                    ];
-
-                    //Start all the downloads
-                    foreach (var t in downloadThreads) t.Start();
-
-                    //Wait for all the downloads to complete
-                    foreach (var t in downloadThreads) t.Join();
-                    #endregion
-                }
-                #endregion
-
-                #region Prepare workspace
-                #region Find and extract Balatro.exe
-
-                gameProvided = Platform.gameExists();
-
-                if (gameProvided)
-                    Log("Game found!");
-                else
-                {
-                    //Game not provided
-
-                    //Try to locate automatically
-                    if (Platform.tryLocateGame())
-                        Log("Game copied!");
-                    else
-                    {
-                        //Game not provided, and could not be located
-                        Log("Could not find Balatro.exe! Please place it in this folder, then try again!");
-                        Exit();
-                    }
-                }
-
-                Log("Extracting Balatro.exe...");
-                if (directoryExists("Balatro"))
-                {
-                    //Delete the Balatro folder if it already exists
-                    Log("Balatro directory already exists! Deleting Balatro directory...");
-                    tryDelete("Balatro");
-                }
-
-                //Extract Balatro.exe
-                extractZip("Balatro.exe", "Balatro");
-
-                //Check for failure
-                if (!directoryExists("Balatro"))
-                {
-                    Log("Failed to extract Balatro.exe!");
-                    Exit();
-                }
-                #endregion
-
-                if (_androidBuild)
-                {
-                    #region Extract APK
-                    Log("Unpacking Love2D APK with APK Tool...");
-                    if (directoryExists("balatro-apk"))
-                    {
-                        //Delete the balatro-apk folder if it already exists
-                        Log("balatro-apk directory already exists! Deleting balatro-apk directory...");
-                        tryDelete("balatro-apk");
-                    }
-
-                    //Unpack Love2D APK
-                    useTool(ProcessTools.Java, "-jar -Xmx1G -Duser.language=en -Dfile.encoding=UTF8 -Djdk.util.zip.disableZip64ExtraFieldValidation=true -Djdk.nio.zipfs.allowDotZipEntry=true \"apktool.jar\" d -s -o balatro-apk love-11.5-android-embed.apk");
-
-                    //Check for failure
-                    if (!directoryExists("balatro-apk"))
-                    {
-                        Log("Failed to unpack Love2D APK with APK Tool!");
-                        Exit();
-                    }
-                    #endregion
-
-                    #region APK patch
-                    Log("Extracting patch zip...");
-                    if (directoryExists("Balatro-APK-Patch"))
-                    {
-                        Log("Balatro-APK-Patch directory already exists! Deleting Balatro-APK-Patch directory...");
-                        tryDelete("Balatro-APK-Patch");
-                    }
-
-                    //Extract Balatro-APK-Patch
-                    extractZip("Balatro-APK-Patch.zip", "Balatro-APK-Patch");
-
-                    if (!directoryExists("Balatro-APK-Patch"))
-                    {
-                        Log("Failed to extract Balatro-APK-Patch");
-                        Exit();
-                    }
-
-                    //Base APK patch
-                    Log("Patching APK folder...");
-                    //This isn't pretty, but I'm planning to change how icons are done at some point. So this is fine for now.
-                    fileCopy("Balatro-APK-Patch/AndroidManifest.xml", "balatro-apk/AndroidManifest.xml");
-                    fileCopy("Balatro-APK-Patch/res/drawable-hdpi/love.png", "balatro-apk/res/drawable-hdpi/love.png");
-                    fileCopy("Balatro-APK-Patch/res/drawable-mdpi/love.png", "balatro-apk/res/drawable-mdpi/love.png");
-                    fileCopy("Balatro-APK-Patch/res/drawable-xhdpi/love.png", "balatro-apk/res/drawable-xhdpi/love.png");
-                    fileCopy("Balatro-APK-Patch/res/drawable-xxhdpi/love.png", "balatro-apk/res/drawable-xxhdpi/love.png");
-                    fileCopy("Balatro-APK-Patch/res/drawable-xxxhdpi/love.png", "balatro-apk/res/drawable-xxxhdpi/love.png");
-                    #endregion
-                }
-
-                if (_iosBuild)
-                {
-                    #region Prepare IPA
-                    Log("Preparing iOS Base...");
-                    fileMove("balatro-base.ipa", "balatro-base.zip");
-                    #endregion
-                }
-
-                #endregion
-
-                #region Patch
-                Log("Patching...");
-                Patching.Begin();
-                #endregion
-
-                #region Building
-
-                #region Balatro.exe -> game.love
-                Log("Packing Balatro folder...");
-                compressZip("Balatro/.", "balatro.zip");
-
-                if (!fileExists("balatro.zip"))
-                {
-                    Log("Failed to pack Balatro folder!");
-                    Exit();
-                }
-
-                Log("Moving archive...");
-                if (_androidBuild)
-                    fileCopy("balatro.zip", "balatro-apk/assets/game.love");
-
-                if (_iosBuild)
-                    fileCopy("balatro.zip", "game.love");
-                #endregion
-
-                if (_androidBuild)
-                {
-                    #region Packing APK
-                    Log("Repacking APK...");
-                    useTool(ProcessTools.Java, "-jar -Xmx1G -Duser.language=en -Dfile.encoding=UTF8 -Djdk.util.zip.disableZip64ExtraFieldValidation=true -Djdk.nio.zipfs.allowDotZipEntry=true \"apktool.jar\" b -o balatro.apk balatro-apk");
-
-                    if (!fileExists("balatro.apk"))
-                    {
-                        Log("Failed to pack Balatro apk!");
-                        Exit();
-                    }
-                    #endregion
-
-                    #region Signing APK
-                    Log("Signing APK...");
-                    useTool(ProcessTools.Java, "-jar uber-apk-signer.jar -a balatro.apk");
-
-                    if (!fileExists("balatro-aligned-debugSigned.apk"))
-                    {
-                        Log("Failed to sign APK!");
-                        Exit();
-                    }
-
-                    Log("Renaming unsigned apk...");
-                    fileMove("balatro.apk", "balatro-unsigned.apk");
-
-                    Log("Renaming signed apk...");
-                    fileMove("balatro-aligned-debugSigned.apk", "balatro.apk");
-                    #endregion
-                }
-
-                if (_iosBuild)
-                {
-                    #region Packing IPA
-                   
-                    Log("Repacking iOS app...");
-                    ModifyZip();
-
-                    fileMove("balatro-base.zip", "balatro.ipa");
-                    #endregion
-                }
-                Log("Build successful!");
-                #endregion
-            }
+            Log("Save transfers are currently supported on Windows hosts only.");
+            Exit();
         }
 
-        //TODO: Implement for OSX and Linux!!!
-        if ((!_iosBuild || _androidBuild) && Platform.isWindows)
+        if (!_verboseMode)
+            _verboseMode = AskQuestion("Enable verbose logging?");
+
+        _cleanupDownloads = AskQuestion("Delete downloaded Android platform tools when finished?");
+
+        TransferDirection direction = PromptTransferDirection();
+        if (direction == TransferDirection.None)
         {
-            #region Android options
-            #region Auto-install
-            if (fileExists("balatro.apk") && AskQuestion("Would you like to automaticaly install balatro.apk on your Android device?"))
-            {
-                PrepareAndroidPlatformTools();
+            Log("No transfer selected. Exiting.");
+            Cleanup();
+            Exit(0);
+        }
 
-                Log("Attempting to install. If prompted, please allow the USB Debugging connection on your Android device.");
-
-                useTool(ProcessTools.ADB, "install balatro.apk");
-                useTool(ProcessTools.ADB, "kill-server");
-            }
-            #endregion
-
-            #region Save transfer
-
-            if (directoryExists(Environment.GetEnvironmentVariable("AppData") + "\\Balatro") && AskQuestion("Would you like to transfer saves from your Steam copy of Balatro to your Android device?"))
-            {
-                Log("Thanks to TheCatRiX for figuring out save transfers!");
-
-                PrepareAndroidPlatformTools();
-
-                Log("Attempting to transfer saves. If prompted, please allow the USB Debugging connection on your Android device.");
-
-                useTool(ProcessTools.ADB, "shell mkdir /data/local/tmp/balatro");
-                useTool(ProcessTools.ADB, "shell mkdir /data/local/tmp/balatro/files");
-                useTool(ProcessTools.ADB, "shell mkdir /data/local/tmp/balatro/files/save");
-                useTool(ProcessTools.ADB, "shell mkdir /data/local/tmp/balatro/balatro/files/save/game");
-                useTool(ProcessTools.ADB, "push \"" + Platform.getGameSaveLocation() + "\\.\" /data/local/tmp/balatro/files/save/game");
-                useTool(ProcessTools.ADB, "shell am force-stop com.unofficial.balatro");
-                useTool(ProcessTools.ADB, "shell run-as com.unofficial.balatro cp -r /data/local/tmp/balatro/files .");
-                useTool(ProcessTools.ADB, "shell rm -r /data/local/tmp/balatro");
-                useTool(ProcessTools.ADB, "kill-server");
-            }
-            else
-            {
-                if (AskQuestion("Would you like to pull saves from your Android device?"))
-                {
-                    Log("Warning! If Steam Cloud is enabled, it will overwrite the save you transfer!");
-                    while (!AskQuestion("Have you backed up your saves?"))
-                        Log("Please back up your saves! I am not responsible if your saves get deleted!");
-
-                    PrepareAndroidPlatformTools();
-
-                    Log("Backing up your files...");
-                    if (!directoryExists(Platform.getGameSaveLocation() + "BACKUP"))
-                        System.IO.Directory.CreateDirectory(Platform.getGameSaveLocation() + "BACKUP/");
-                    //TODO: No xcopy
-                    RunCommand("xcopy", "\"" + Platform.getGameSaveLocation() + "\" \"" + Platform.getGameSaveLocation() + "BACKUP\\\" /E /H /Y /V");
-                    tryDelete(Platform.getGameSaveLocation());
-                    System.IO.Directory.CreateDirectory(Platform.getGameSaveLocation());
-
-                    Log("Attempting to pull save files from Android device.");
-
-                    //This sure isn't pretty, but it should work!
-                    useTool(ProcessTools.ADB, "shell rm -r /data/local/tmp/balatro");
-                    useTool(ProcessTools.ADB, "shell mkdir /data/local/tmp/balatro/");
-                    useTool(ProcessTools.ADB, "shell mkdir /data/local/tmp/balatro/files/");
-                    useTool(ProcessTools.ADB, "shell mkdir /data/local/tmp/balatro/files/1/");
-                    useTool(ProcessTools.ADB, "shell mkdir /data/local/tmp/balatro/files/2/");
-                    useTool(ProcessTools.ADB, "shell mkdir /data/local/tmp/balatro/files/3/");
-                    useTool(ProcessTools.ADB, "shell touch /data/local/tmp/balatro/files/settings.jkr");
-                    useTool(ProcessTools.ADB, "shell \"run-as com.unofficial.balatro cat files/save/game/settings.jkr > /data/local/tmp/balatro/files/settings.jkr\"");
-                    useTool(ProcessTools.ADB, "shell touch /data/local/tmp/balatro/files/1/profile.jkr");
-                    useTool(ProcessTools.ADB, "shell \"run-as com.unofficial.balatro cat files/save/game/1/profile.jkr > /data/local/tmp/balatro/files/1/profile.jkr\"");
-                    useTool(ProcessTools.ADB, "shell touch /data/local/tmp/balatro/files/1/meta.jkr");
-                    useTool(ProcessTools.ADB, "shell \"run-as com.unofficial.balatro cat files/save/game/1/meta.jkr > /data/local/tmp/balatro/files/1/meta.jkr\"");
-                    useTool(ProcessTools.ADB, "shell touch /data/local/tmp/balatro/files/1/save.jkr");
-                    useTool(ProcessTools.ADB, "shell \"run-as com.unofficial.balatro cat files/save/game/1/save.jkr > /data/local/tmp/balatro/files/1/save.jkr\"");
-                    useTool(ProcessTools.ADB, "shell touch /data/local/tmp/balatro/files/2/profile.jkr");
-                    useTool(ProcessTools.ADB, "shell \"run-as com.unofficial.balatro cat files/save/game/2/profile.jkr > /data/local/tmp/balatro/files/2/profile.jkr\"");
-                    useTool(ProcessTools.ADB, "shell touch /data/local/tmp/balatro/files/2/meta.jkr");
-                    useTool(ProcessTools.ADB, "shell \"run-as com.unofficial.balatro cat files/save/game/2/meta.jkr > /data/local/tmp/balatro/files/2/meta.jkr\"");
-                    useTool(ProcessTools.ADB, "shell touch /data/local/tmp/balatro/files/2/save.jkr");
-                    useTool(ProcessTools.ADB, "shell \"run-as com.unofficial.balatro cat files/save/game/2/save.jkr > /data/local/tmp/balatro/files/2/save.jkr\"");
-                    useTool(ProcessTools.ADB, "shell touch /data/local/tmp/balatro/files/3/profile.jkr");
-                    useTool(ProcessTools.ADB, "shell \"run-as com.unofficial.balatro cat files/save/game/3/profile.jkr > /data/local/tmp/balatro/files/3/profile.jkr\"");
-                    useTool(ProcessTools.ADB, "shell touch /data/local/tmp/balatro/files/3/meta.jkr");
-                    useTool(ProcessTools.ADB, "shell \"run-as com.unofficial.balatro cat files/save/game/3/meta.jkr > /data/local/tmp/balatro/files/3/meta.jkr\"");
-                    useTool(ProcessTools.ADB, "shell touch /data/local/tmp/balatro/files/3/save.jkr");
-                    useTool(ProcessTools.ADB, "shell \"run-as com.unofficial.balatro cat files/save/game/3/save.jkr > /data/local/tmp/balatro/files/3/save.jkr\"");
-                    useTool(ProcessTools.ADB, "shell find /data/local/tmp/balatro/files/ -maxdepth 2 -size 0c -exec rm '{}' \\;");
-                    useTool(ProcessTools.ADB, "pull /data/local/tmp/balatro/files/. \"" + Platform.getGameSaveLocation() + "\"");
-
-                    useTool(ProcessTools.ADB, "kill-server");
-                }
-            }
-            #endregion
-            #endregion
+        switch (direction)
+        {
+            case TransferDirection.SteamToAndroid:
+                TransferSteamToAndroid();
+                break;
+            case TransferDirection.AndroidToSteam:
+                TransferAndroidToSteam();
+                break;
         }
 
         Log("Finished!");
-        Exit();
+        Cleanup();
+        Exit(0);
+    }
+
+    private TransferDirection PromptTransferDirection()
+    {
+        while (true)
+        {
+            Log("Select a transfer direction:");
+            Log("1) Steam -> Android (push saves to phone)");
+            Log("2) Android -> Steam (pull saves to PC)");
+            Log("3) Cancel");
+            string? choice = Console.ReadLine()?.Trim();
+
+            switch (choice)
+            {
+                case "1":
+                    return TransferDirection.SteamToAndroid;
+                case "2":
+                    return TransferDirection.AndroidToSteam;
+                case "3":
+                    return TransferDirection.None;
+                default:
+                    Log("Please enter 1, 2, or 3.");
+                    break;
+            }
+        }
+    }
+
+    private void TransferSteamToAndroid()
+    {
+        string savePath = Platform.GetGameSaveLocation();
+        if (!DirectoryExists(savePath))
+        {
+            Log($"Could not find Balatro saves at \"{savePath}\".");
+            Exit();
+        }
+
+        PrepareAndroidPlatformTools();
+        EnsureAdbConnection();
+
+        Log("Pushing saves from Steam to Android device...");
+        Log("If prompted, allow the USB Debugging connection on your Android device.");
+
+        Adb($"shell rm -rf {TempDevicePath}");
+        Adb($"shell mkdir {TempDevicePath}");
+        Adb($"shell mkdir {TempDevicePath}/files");
+        Adb($"shell mkdir {TempDevicePath}/files/save");
+        Adb($"shell mkdir {TempDevicePath}/files/save/game");
+        Adb($"push \"{savePath}\\.\" {TempDevicePath}/files/save/game");
+        Adb($"shell am force-stop {AndroidPackageName}");
+        Adb($"shell run-as {AndroidPackageName} cp -r {TempDevicePath}/files .");
+        Adb($"shell rm -rf {TempDevicePath}");
+        Adb("kill-server", useTarget: false);
+    }
+
+    private void TransferAndroidToSteam()
+    {
+        string savePath = Platform.GetGameSaveLocation();
+        PrepareAndroidPlatformTools();
+        EnsureAdbConnection();
+
+        Log("Pulling saves from Android device to Steam...");
+        Log("If prompted, allow the USB Debugging connection on your Android device.");
+
+        if (AskQuestion("Backup existing Steam saves before overwriting?") && DirectoryExists(savePath))
+        {
+            string backupRoot = Path.Combine(savePath, "backup");
+            EnsureDirectory(backupRoot);
+            string backupPath = Path.Combine(backupRoot, DateTime.Now.ToString("yyyyMMddHHmmss"));
+            Log($"Backing up existing saves to \"{backupPath}\"...");
+            CopyDirectory(savePath, backupPath, relativePath =>
+            {
+                // Skip copying any existing backups to avoid recursive bloat.
+                string normalized = relativePath.Replace(Path.AltDirectorySeparatorChar, Path.DirectorySeparatorChar);
+                return normalized.StartsWith("backup" + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase);
+            });
+        }
+
+        EnsureDirectory(savePath);
+
+        // Remove only the save slots and settings file to avoid deleting mods/other files.
+        TryDelete(Path.Combine(savePath, "settings.jkr"));
+        foreach (int slot in new[] { 1, 2, 3 })
+            TryDelete(Path.Combine(savePath, slot.ToString()));
+
+        Adb($"shell am force-stop {AndroidPackageName}");
+
+        string fileList = AdbCapture($"shell \"run-as {AndroidPackageName} sh -c 'cd files/save/game && find . -type f'\"");
+        var relativeFiles = ParseFileList(fileList);
+        if (relativeFiles.Count == 0)
+        {
+            Log("No save files found on device.");
+            Exit();
+        }
+
+        foreach (string relative in relativeFiles)
+        {
+            string devicePath = $"files/save/game/{relative}";
+            string localPath = Path.Combine(savePath, relative.Replace('/', Path.DirectorySeparatorChar));
+
+            string? localDir = Path.GetDirectoryName(localPath);
+            if (!string.IsNullOrEmpty(localDir))
+                EnsureDirectory(localDir);
+
+            byte[] data = AdbCaptureBytes($"exec-out run-as {AndroidPackageName} cat {EscapeShellPath(devicePath)}");
+            File.WriteAllBytes(localPath, data);
+        }
+
+        Adb("kill-server", useTarget: false);
     }
 
     public static void Cleanup()
     {
-        if (_cleaup)
+        if (_cleanupDownloads)
         {
-            Log("Deleting temporary files...");
-
-            tryDelete("love-11.5-android-embed.apk");
-            tryDelete("Balatro-APK-Patch.zip");//TODO: remove when Android build changes
-            //tryDelete("AndroidManifest.xml");//TODO: enable when Android build changes
-            tryDelete("apktool.jar");
-            tryDelete("uber-apk-signer.jar");
-            tryDelete("openjdk.zip");
-            tryDelete("openjdk.tar.gz");
-            tryDelete("openjdk");
-            tryDelete("balatro-aligned-debugSigned.apk.idsig");
-            tryDelete("balatro-unsigned.apk");
-            tryDelete("platform-tools.zip");
-            tryDelete("ios.py");
-            tryDelete("balatro.zip");
-            tryDelete("game.love");
-
-            tryDelete("platform-tools");
-            tryDelete("jdk-21.0.3+9");
-            tryDelete("Balatro-APK-Patch");//TODO: remove when Android build changes
-            //tryDelete("icons");//TODO: enable when Android build changes
-            tryDelete("Balatro");
-            tryDelete("balatro-apk");
-            if (!gameProvided)
-                tryDelete("Balatro.exe");
+            Log("Deleting downloaded files...");
+            TryDelete("platform-tools.zip");
+            TryDelete("platform-tools");
         }
     }
 
-    /// <summary>
-    /// Prepare Android platform-tools, and prompt user to enable USB debugging
-    /// </summary>
-    void PrepareAndroidPlatformTools()
+    private void PrepareAndroidPlatformTools()
     {
-        //Check whether they already exist
-        if (!directoryExists("platform-tools"))
-        {
-            Log("Platform tools not found...");
+        bool adbExists = FileExists(Path.Combine("platform-tools", "adb.exe")) ||
+                         FileExists(Path.Combine("platform-tools", "platform-tools", "adb.exe"));
 
-            if (!fileExists("platform-tools.zip"))
+        if (!adbExists)
+        {
+            Log("Android platform-tools not found...");
+
+            if (!FileExists("platform-tools.zip"))
                 TryDownloadFile("platform-tools", PlatformToolsLink, "platform-tools.zip");
 
             Log("Extracting platform-tools...");
-            extractZip("platform-tools.zip", "platform-tools");
+            ExtractZip("platform-tools.zip", ".");
         }
 
-        //Prompt user
-        while (!AskQuestion("Is your Android device connected to the host with USB Debugging enabled?"))
-            Log("Please enable USB Debugging on your Android device, and connect it to the host.");
+        LoadLastEndpoint();
+        _useWirelessAdb = !AskQuestion("Use USB connection? (Y = USB, N = Wi-Fi ADB)");
+
+        if (_useWirelessAdb)
+        {
+            string defaultIp = _lastIp ?? "";
+            string defaultPort = _lastPort ?? "5555";
+
+            Log($"Enter device IP [{defaultIp}]:");
+            string ipInput = Console.ReadLine()?.Trim() ?? string.Empty;
+            string ip = string.IsNullOrWhiteSpace(ipInput) ? defaultIp : ipInput;
+
+            Log($"Enter device port [{defaultPort}]:");
+            string portInput = Console.ReadLine()?.Trim() ?? string.Empty;
+            string port = string.IsNullOrWhiteSpace(portInput) ? defaultPort : portInput;
+
+            if (!string.IsNullOrWhiteSpace(ip) && !string.IsNullOrWhiteSpace(port))
+            {
+                _wirelessEndpoint = $"{ip}:{port}";
+                SaveEndpoint(ip, port);
+            }
+            else
+            {
+                Log("No endpoint entered. Falling back to USB.");
+                _useWirelessAdb = false;
+            }
+        }
+
+        if (!_useWirelessAdb)
+        {
+            while (!AskQuestion("Is your Android device connected to the host with USB Debugging enabled?"))
+                Log("Please enable USB Debugging on your Android device, and connect it to the host.");
+        }
+    }
+
+    private void EnsureAdbConnection()
+    {
+        if (_useWirelessAdb && !string.IsNullOrWhiteSpace(_wirelessEndpoint))
+        {
+            Log($"Connecting to Android device at {_wirelessEndpoint} via ADB...");
+            Platform.UseAdb($"connect {_wirelessEndpoint}");
+        }
+
+        SelectTargetDevice();
+    }
+
+    private void LoadLastEndpoint()
+    {
+        if (!FileExists(EndpointCacheFile))
+            return;
+
+        try
+        {
+            string content = File.ReadAllText(EndpointCacheFile).Trim();
+            if (string.IsNullOrWhiteSpace(content))
+                return;
+
+            var parts = content.Split(':');
+            if (parts.Length == 2)
+            {
+                _lastIp = parts[0];
+                _lastPort = parts[1];
+            }
+        }
+        catch
+        {
+            // Ignore cache read errors.
+        }
+    }
+
+    private void SaveEndpoint(string ip, string port)
+    {
+        try
+        {
+            File.WriteAllText(EndpointCacheFile, $"{ip}:{port}");
+        }
+        catch
+        {
+            // Ignore cache write errors.
+        }
+    }
+
+    private enum TransferDirection
+    {
+        None,
+        SteamToAndroid,
+        AndroidToSteam
+    }
+
+    private void Adb(string args, bool useTarget = true)
+    {
+        Platform.UseAdb(args, useTarget ? _adbTarget : null);
+    }
+
+    private string AdbCapture(string args, bool useTarget = true)
+    {
+        return Platform.RunAdbCapture(args, useTarget ? _adbTarget : null);
+    }
+
+    private byte[] AdbCaptureBytes(string args, bool useTarget = true)
+    {
+        return Platform.RunAdbCaptureBytes(args, useTarget ? _adbTarget : null);
+    }
+
+    private void SelectTargetDevice()
+    {
+        while (true)
+        {
+            var devices = GetConnectedDevices();
+            var ready = devices.Where(d => d.State.Equals("device", StringComparison.OrdinalIgnoreCase)).ToList();
+            var notReady = devices.Where(d => !d.State.Equals("device", StringComparison.OrdinalIgnoreCase)).ToList();
+
+            foreach (var dev in notReady)
+                Log($"Device {dev.Serial} is '{dev.State}'. Authorize it or enable USB debugging.");
+
+            if (ready.Count == 0)
+            {
+                Log("No authorized devices detected. Connect/authorize a device, then press Enter to retry.");
+                Console.ReadLine();
+                continue;
+            }
+
+            if (ready.Count == 1)
+            {
+                _adbTarget = ready[0].Serial;
+                Log($"Using device {_adbTarget}.");
+                return;
+            }
+
+            Log("Multiple devices detected. Choose one:");
+            for (int i = 0; i < ready.Count; i++)
+            {
+                string details = string.IsNullOrWhiteSpace(ready[i].Details) ? string.Empty : $" ({ready[i].Details})";
+                Log($"{i + 1}) {ready[i].Serial}{details}");
+            }
+
+            string? choice = Console.ReadLine()?.Trim();
+            if (int.TryParse(choice, out int index) && index >= 1 && index <= ready.Count)
+            {
+                _adbTarget = ready[index - 1].Serial;
+                Log($"Using device {_adbTarget}.");
+                return;
+            }
+
+            Log("Invalid selection. Try again.");
+        }
+    }
+
+    private record AdbDevice(string Serial, string State, string Details);
+
+    private static string EscapeShellPath(string path) => path.Replace(" ", "\\ ");
+
+    private List<string> ParseFileList(string output)
+    {
+        List<string> files = new();
+        if (string.IsNullOrWhiteSpace(output))
+            return files;
+
+        foreach (string raw in output.Split(new[] { '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries))
+        {
+            string entry = raw.Trim().TrimStart('.', '/');
+            if (string.IsNullOrWhiteSpace(entry))
+                continue;
+
+            files.Add(entry.Replace('\\', '/'));
+        }
+
+        return files;
+    }
+
+    private static List<AdbDevice> GetConnectedDevices()
+    {
+        string output = Platform.RunAdbCapture("devices -l", failOnError: false);
+        List<AdbDevice> devices = new();
+
+        if (string.IsNullOrWhiteSpace(output))
+            return devices;
+
+        string[] lines = output.Split(new[] { '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries);
+        foreach (string rawLine in lines)
+        {
+            string line = rawLine.Trim();
+            if (line.StartsWith("List of devices"))
+                continue;
+
+            string[] parts = line.Split(' ', StringSplitOptions.RemoveEmptyEntries);
+            if (parts.Length < 2)
+                continue;
+
+            string serial = parts[0];
+            string state = parts[1];
+            string details = string.Join(' ', parts.Skip(2));
+            devices.Add(new AdbDevice(serial, state, details));
+        }
+
+        return devices;
     }
 }
