@@ -1,225 +1,277 @@
-﻿using System;
+using System;
 using System.Collections.Generic;
-using System.Linq;
-using System.Text;
-using System.Threading.Tasks;
+using System.Diagnostics;
 using System.IO;
+using System.IO.Compression;
+using System.Linq;
 using System.Net;
 using static balatro_mobile_maker.Program;
-using System.Diagnostics;
-using System.IO.Compression;
-using ICSharpCode.SharpZipLib.Zip;
 
 namespace balatro_mobile_maker;
-internal class Tools
+
+internal static class Tools
 {
-    public static FastZip fastZip = new FastZip();
 
-    public enum ProcessTools
+    public static bool DirectoryExists(string path) => Directory.Exists(path);
+
+    public static bool FileExists(string path) => File.Exists(path);
+
+    public static void EnsureDirectory(string path)
     {
-        ADB,
-        Java,
+        if (!Directory.Exists(path))
+            Directory.CreateDirectory(path);
     }
 
-    public static void useTool(ProcessTools tool, string args)
-    {
-        switch (tool)
-        {
-            case ProcessTools.ADB:
-                Platform.useADB(args);
-                break;
-            case ProcessTools.Java:
-                Platform.useOpenJDK(args);
-                break;
-        }
-    }
-
-    public static bool directoryExists(string path)
-    {
-        return Directory.Exists(path);
-    }
-    
-    public static void fileMove(string source, string dest)
-    {
-        fileCopy(source, dest);
-        tryDelete(source);
-    }
-
-    public static void fileCopy(string source, string dest)
-    {
-        if (!fileExists(source))
-            return;
-
-        if (fileExists(dest))
-            tryDelete(dest);
-
-        File.Copy(source, dest);
-    }
-
-    public static bool fileExists(string file)
-    {
-        return File.Exists(file);
-    }
-
-    public static void extractZip(string file, string directory)
-    {
-        fastZip.ExtractZip(file, directory, null);
-    }
-
-    public static void compressZip(string directory, string file)
-    {
-        fastZip.CreateZip(file, directory, true, null);
-    }
-
-    public static void tryDelete(string target)
+    public static void TryDelete(string target)
     {
         if (Directory.Exists(target))
         {
             if (_verboseMode)
-                Log("Deleting \"" + target + "/\"...");
+                Log($"Deleting \"{target}/\"...");
             Directory.Delete(target, true);
         }
-
-        if (File.Exists(target))
+        else if (File.Exists(target))
         {
             if (_verboseMode)
-                Log("Deleting \"" + target + "\"...");
+                Log($"Deleting \"{target}\"...");
             File.Delete(target);
         }
     }
 
-    /// <summary>
-    /// Attempts to download a file if it does not exist
-    /// </summary>
-    /// <param name="name">Friendly name for file (for logging)</param>
-    /// <param name="link">Download URL</param>
-    /// <param name="fileName">File path to save to</param>
     public static void TryDownloadFile(string name, string link, string fileName)
     {
-        //If the file does not already exist
-        if (!File.Exists(fileName))
+        if (FileExists(fileName))
         {
-            Log("Downloading " + name + "...");
-            // TODO: WebClient is Obsolete, and needs to be replaced.
-            using (var client = new WebClient())
-            {
-                client.DownloadFile(link, fileName!);
-            }
-
-            //Make sure it exists
-            if (File.Exists(fileName))
-                Log(name + " downloaded successfully.");
-            else
-            {
-                //If it does not, that's a critical error
-                Log("Failed to download " + name + "!");
-                Exit();
-            }
+            Log($"{fileName} already exists.");
+            return;
         }
-        else
+
+        Log($"Downloading {name}...");
+        using var client = new WebClient();
+        try
         {
-            //File already exists
-            Log(fileName + " already exists.");
+            client.DownloadFile(link, fileName);
+            Log($"{name} downloaded successfully.");
+        }
+        catch (Exception ex)
+        {
+            Log($"Failed to download {name}: {ex.Message}");
+            Exit();
         }
     }
 
-    /// <summary>
-    /// Wrapper for logging to the console.
-    /// </summary>
-    /// <param name="text">Text to be logged.</param>
-    // This saves me from writing Console.WriteLine a million times
-    // ReSharper disable once GrammarMistakeInComment
-    // There's probably a better way to make an alias in C#. Oh well
-    public static void Log(string text)
+    public static void ExtractZip(string file, string directory)
     {
-        Console.WriteLine(text);
+        try
+        {
+            ZipFile.ExtractToDirectory(file, directory, true);
+        }
+        catch (Exception ex)
+        {
+            Log($"Failed to extract {file}: {ex.Message}");
+            Exit();
+        }
     }
 
-    /// <summary>
-    /// Exits the application after the user presses any key
-    /// </summary>
-    public static void Exit()
+    public static void CopyDirectory(string sourceDir, string destinationDir, Func<string, bool>? excludeRelativePath = null)
+    {
+        if (!Directory.Exists(sourceDir))
+            return;
+
+        EnsureDirectory(destinationDir);
+
+        foreach (string file in Directory.GetFiles(sourceDir, "*", SearchOption.AllDirectories))
+        {
+            string relativePath = Path.GetRelativePath(sourceDir, file);
+            if (excludeRelativePath != null && excludeRelativePath(relativePath))
+                continue;
+
+            string destPath = Path.Combine(destinationDir, relativePath);
+            string? destDirectory = Path.GetDirectoryName(destPath);
+            if (!string.IsNullOrEmpty(destDirectory))
+                EnsureDirectory(destDirectory);
+
+            File.Copy(file, destPath, true);
+        }
+    }
+
+    public static void Log(string text) => Console.WriteLine(text);
+
+    public static void Exit(int exitCode = 1)
     {
         View.Cleanup();
         Log("Press any key to exit...");
         Console.ReadKey();
-        Environment.Exit(1);
+        Environment.Exit(exitCode);
     }
 
-    /// <summary>
-    /// Prints output (or errors) if verbose mode is enabled
-    /// </summary>
-    /// <param name="sender"></param>
-    /// <param name="e"></param>
-    private static void ProcessOutputHandler(object sender, DataReceivedEventArgs e)
+    public static Process RunCommand(string command, string args)
     {
-        string data = e.Data;
-        if (_verboseMode && data != null && data != "")
-            try //I got System.InvalidOperationException here once. Seems to happen if ADB exits fatally
+        List<string> outputBuffer = new();
+
+        void HandleOutput(object sender, DataReceivedEventArgs e)
+        {
+            string? data = e.Data;
+            if (string.IsNullOrWhiteSpace(data))
+                return;
+
+            string line;
+            try
             {
-                Log("[" + ((System.Diagnostics.Process)sender).ProcessName + "]: " + data);
+                line = "[" + ((Process)sender).ProcessName + "]: " + data;
             }
             catch
             {
-                Log("Error Occurred!");
+                line = data;
             }
-        //I'd like to use another color for this text specifically, but I'm not sure if it's possible.
-    }
 
-    /// <summary>
-    /// Starts process using the platform's shell
-    /// Currently this is restricted to Windows.
-    /// </summary>
-    /// <param name="args">Command to pass to the shell</param>
-    /// <returns>Process, post finishing.</returns>
-    public static Process RunCommand(string command, string args)
-    {
-        //Create a new cmd process
+            lock (outputBuffer)
+            {
+                outputBuffer.Add(line);
+            }
+
+            if (_verboseMode)
+                Log(line);
+        }
+
         Process commandLineProcess = new Process();
         commandLineProcess.StartInfo.FileName = command;
         commandLineProcess.StartInfo.CreateNoWindow = true;
         commandLineProcess.StartInfo.UseShellExecute = false;
-
-        //Output and error handling
         commandLineProcess.StartInfo.RedirectStandardOutput = true;
         commandLineProcess.StartInfo.RedirectStandardError = true;
-        commandLineProcess.OutputDataReceived += ProcessOutputHandler;
-        commandLineProcess.ErrorDataReceived += ProcessOutputHandler;
-
-        //Apply args
+        commandLineProcess.OutputDataReceived += HandleOutput;
+        commandLineProcess.ErrorDataReceived += HandleOutput;
         commandLineProcess.StartInfo.Arguments = args;
 
-        //Start the process
-        commandLineProcess.Start();
-        commandLineProcess.BeginOutputReadLine();
+        try
+        {
+            commandLineProcess.Start();
+        }
+        catch (Exception ex)
+        {
+            Log($"Failed to start command '{command} {args}': {ex.Message}");
+            Exit();
+        }
 
-        //This could be changed to allow for multi-threading, but that's handled with System.Threading anyway
+        commandLineProcess.BeginOutputReadLine();
+        commandLineProcess.BeginErrorReadLine();
         commandLineProcess.WaitForExit();
 
-        //On exit
-        commandLineProcess.Exited += (_, _) =>
+        if (commandLineProcess.ExitCode != 0)
         {
-            //Check for errors
-            if (commandLineProcess.ExitCode != 0)
+            if (!_verboseMode && outputBuffer.Count > 0)
             {
-                //Error occurred
-                Log("An unexpected error occurred!");
-                if (!_verboseMode)
-                    Log("Try running in verbose mode to determine the cause of the error.");
+                Log("Command output:");
+                foreach (string line in outputBuffer)
+                    Log(line);
             }
-            else
-                Log("\n");
-        };
 
-        //Return the process
+            Log($"Command '{command} {args}' failed with exit code {commandLineProcess.ExitCode}.");
+            if (!_verboseMode)
+                Log("Re-run with --verbose to see full output.");
+            Exit();
+        }
+
         return commandLineProcess;
     }
 
-    /// <summary>
-    /// Prompt user for a 'Y' or a 'N' (not case-sensitive)
-    /// </summary>
-    /// <param name="question">Prompt for the user</param>
-    /// <returns>Status of prompt - true for 'Y', false for 'N'</returns>
+    public static string RunCommandCapture(string command, string args, bool failOnError = true)
+    {
+        ProcessStartInfo psi = new ProcessStartInfo
+        {
+            FileName = command,
+            Arguments = args,
+            UseShellExecute = false,
+            RedirectStandardOutput = true,
+            RedirectStandardError = true,
+            CreateNoWindow = true
+        };
+
+        using Process? process = new Process { StartInfo = psi };
+        try
+        {
+            process.Start();
+        }
+        catch (Exception ex)
+        {
+            Log($"Failed to start command '{command} {args}': {ex.Message}");
+            Exit();
+        }
+
+        string stdout = process.StandardOutput.ReadToEnd();
+        string stderr = process.StandardError.ReadToEnd();
+        process.WaitForExit();
+
+        if (failOnError && process.ExitCode != 0)
+        {
+            if (!string.IsNullOrWhiteSpace(stdout))
+                Log(stdout);
+            if (!string.IsNullOrWhiteSpace(stderr))
+                Log(stderr);
+
+            Log($"Command '{command} {args}' failed with exit code {process.ExitCode}.");
+            if (!_verboseMode)
+                Log("Re-run with --verbose to see full output.");
+            Exit();
+        }
+
+        if (_verboseMode)
+        {
+            if (!string.IsNullOrWhiteSpace(stdout))
+                Log(stdout);
+            if (!string.IsNullOrWhiteSpace(stderr))
+                Log(stderr);
+        }
+
+        return string.Join(Environment.NewLine, new[] { stdout.TrimEnd(), stderr.TrimEnd() }.Where(s => !string.IsNullOrWhiteSpace(s)));
+    }
+
+    public static byte[] RunCommandCaptureBytes(string command, string args, bool failOnError = true)
+    {
+        ProcessStartInfo psi = new ProcessStartInfo
+        {
+            FileName = command,
+            Arguments = args,
+            UseShellExecute = false,
+            RedirectStandardOutput = true,
+            RedirectStandardError = true,
+            CreateNoWindow = true
+        };
+
+        using Process? process = new Process { StartInfo = psi };
+        try
+        {
+            process.Start();
+        }
+        catch (Exception ex)
+        {
+            Log($"Failed to start command '{command} {args}': {ex.Message}");
+            Exit();
+        }
+
+        using MemoryStream ms = new MemoryStream();
+        process.StandardOutput.BaseStream.CopyTo(ms);
+        string stderr = process.StandardError.ReadToEnd();
+        process.WaitForExit();
+
+        if (failOnError && process.ExitCode != 0)
+        {
+            if (!string.IsNullOrWhiteSpace(stderr))
+                Log(stderr);
+
+            Log($"Command '{command} {args}' failed with exit code {process.ExitCode}.");
+            if (!_verboseMode)
+                Log("Re-run with --verbose to see full output.");
+            Exit();
+        }
+
+        if (_verboseMode && !string.IsNullOrWhiteSpace(stderr))
+            Log(stderr);
+
+        return ms.ToArray();
+    }
+
     public static bool AskQuestion(string question)
     {
         string input = null;
@@ -232,17 +284,5 @@ internal class Tools
         } while (input != "y" && input != "n");
 
         return input == "y";
-    }
-
-    public static void ModifyZip()
-    {
-        string existingZipFile = "balatro-base.zip";
-        string newFilePath = "game.love";
-        string arcname = "Payload/Balatro.app/game.love";
-
-        using (ZipArchive archive = System.IO.Compression.ZipFile.Open(existingZipFile, ZipArchiveMode.Update))
-        {
-            archive.CreateEntryFromFile(newFilePath, arcname);
-        }
     }
 }
