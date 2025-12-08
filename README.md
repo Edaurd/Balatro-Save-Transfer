@@ -1,6 +1,6 @@
-# Balatro Save Transfer
+# Balatro Save Transfer 
 
-This pared-down version of **balatro-mobile-maker** focuses solely on moving save files between your Steam install of *Balatro* (Windows) and the unofficial Android build (`com.unofficial.balatro`). No APK/IPA building or patching remains—just save syncing.
+This pared-down version of [**balatro-mobile-maker**](https://github.com/blake502/balatro-mobile-maker) focuses solely on moving save files between your Steam install of *Balatro* (Windows) and the unofficial Android build (`com.unofficial.balatro`). No APK/IPA building or patching remains—just save syncing.
 
 ## Requirements
 - Windows host with Balatro installed (Steam save folder is read from `%AppData%\Balatro`).
