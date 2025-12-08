@@ -8,7 +8,7 @@ This pared-down version of **balatro-mobile-maker** focuses solely on moving sav
 - `platform-tools` (ADB). The tool can download and extract them automatically.
 
 ## Usage
-1. Run `balatro-mobile-maker` (add `--verbose` for extra logging).
+1. Run `balatro-transfer-tool` (add `--verbose` for extra logging).
 2. Choose a direction:
    - Steam -> Android: push your PC saves onto the device.
    - Android -> Steam: pull device saves back to the PC (you can auto-backup the current PC saves first).

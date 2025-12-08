@@ -4,5 +4,6 @@
     <TargetFramework>net8.0</TargetFramework>
     <PublishSingleFile>true</PublishSingleFile>
     <RootNamespace>balatro_mobile_maker</RootNamespace>
+    <AssemblyName>balatro-transfer-tool</AssemblyName>
   </PropertyGroup>
 </Project>
