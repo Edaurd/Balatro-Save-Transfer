@@ -2,6 +2,8 @@
 
 This pared-down version of [**balatro-mobile-maker**](https://github.com/blake502/balatro-mobile-maker) focuses solely on moving save files between your Steam install of *Balatro* (Windows) and the unofficial Android build (`com.unofficial.balatro`). No APK/IPA building or patching remains—just save syncing.
 
+_note: this is a mirror repo because [I already have a fork](https://github.com/Edaurd/balatro-mobile-maker-lovely-pixel-fix) of the BMM repo and it seemed more fit to have the other one be an actual fork Balatro Save Transfer this one is more of a standalone tool._
+
 ## Requirements
 - Windows host with Balatro installed (Steam save folder is read from `%AppData%\Balatro`).
 - Android device with USB debugging enabled and the Android build of Balatro installed.
