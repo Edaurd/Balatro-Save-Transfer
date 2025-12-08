@@ -34,9 +34,6 @@ internal class View
             Exit();
         }
 
-        if (!_verboseMode)
-            _verboseMode = AskQuestion("Enable verbose logging?");
-
         _cleanupDownloads = AskQuestion("Delete downloaded Android platform tools when finished?");
 
         TransferDirection direction = PromptTransferDirection();
